@@ -13,10 +13,10 @@ from datetime import datetime
 from telebot import types
 
 # ============ НАСТРОЙКИ — ЗАМЕНИ НА СВОЁ ============
-TOKEN = os.environ.get("BOT_TOKEN", "ВСТАВЬ_НОВЫЙ_ТОКЕН_ОТ_BOTFATHER")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))  # Telegram ID администратора
-XROCKET_TOKEN = os.environ.get("XROCKET_TOKEN", "")
-XROCKET_API = "https://pay.api.xrocket.exchange/api/v1"
+TOKEN = os.environ.get("BOT_TOKEN", "9224797984:AAEBAaAawuJJHtnhqM6Wh-vXSTx-_1FBr-g")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "9208550118"))  # Telegram ID администратора
+XROCKET_TOKEN = os.environ.get("XROCKET_TOKEN", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhcHBJZCI6IjMwODIxOSIsImp0aSI6ImFwcDozMDgyMTk6MGVhYjBhYzQtNjg1MC00ZTAyLTk2OGEtMGYzODg3NTIxNDgwIiwiaWF0IjoxNzk4NDY5MzA1fQ.oxAXPF2_ULxWTVSlklzAFrIc84OL0BMQt1GqJQqzIqY")
+XROCKET_API = os.environ.get("XROCKET_API", "https://pay.api.xrocket.exchange/api/v1")
 MIN_DEPOSIT = 10000
 MAX_DEPOSIT = 100000
 MIN_WITHDRAW = 15000
@@ -720,7 +720,7 @@ def photo_handler(message):
     state = user_states.get(message.chat.id)
     if state == "create_nft_photo" and message.chat.id == ADMIN_ID:
         user_states[message.chat.id] = ("create_nft_info", message.photo[-1].file_id)
-        bot.send_message(message.chat.id, f"Фото получено. Теперь напиши название и цену через пробел, например: 🌟 Star 25000\n(цена от {fmt_rub(MIN_PRICE)} до {fmt_rub(MAX_PRICE)} ₽; картина сразу встанет на площадку твоим лотом)")
+        bot.send_message(message.chat.id, f"Фото получено! Теперь напиши название и цену — как удобно: «Star 25000», «Star - 25 000 р.», «Моя картина 40000». Главное — чтобы в сообщении было число от {fmt_rub(MIN_PRICE)} до {fmt_rub(MAX_PRICE)}.")
     else:
         bot.send_message(message.chat.id, "Фото получил, но сейчас оно не нужно 🙂")
 
@@ -782,6 +782,55 @@ def admin_clearlots(message):
     cursor.execute("DELETE FROM marketplace")
     db.commit()
     bot.send_message(ADMIN_ID, "🗑 Все лоты на площадке удалены")
+
+
+@bot.message_handler(commands=['list'])
+def admin_list(message):
+    if message.chat.id != ADMIN_ID:
+        return
+    if not NFT:
+        bot.send_message(ADMIN_ID, "Список пуст — картин нет.")
+        return
+    lines = []
+    for nid in sorted(NFT.keys()):
+        item = NFT[nid]
+        lot = cursor.execute("SELECT id, price FROM marketplace WHERE nft_id = ? OR nft_id2 = ?", (nid, nid)).fetchone()
+        if lot:
+            lot_txt = f"лот: {fmt_rub(lot[1])} ₽"
+        else:
+            lot_txt = "нет лота"
+        lines.append(f"{nid}) {item['name']} — базовая {fmt_rub(item['base_price'])} ₽ | {lot_txt}")
+    text = "📋 Все картины:\n\n" + "\n".join(lines)
+    for i in range(0, len(text), 3900):
+        bot.send_message(ADMIN_ID, text[i:i + 3900])
+
+
+@bot.message_handler(commands=['del'])
+def admin_del(message):
+    if message.chat.id != ADMIN_ID:
+        return
+    parts = message.text.split()
+    if len(parts) < 2 or not parts[1].isdigit():
+        bot.send_message(ADMIN_ID, "Формат: /del номер_картины (номера смотри в /list)")
+        return
+    nid = int(parts[1])
+    if nid not in NFT:
+        bot.send_message(ADMIN_ID, "Картины с таким номером нет. Номера смотри в /list")
+        return
+    name = NFT[nid]["name"]
+    file_path = NFT[nid].get("file")
+    cursor.execute("DELETE FROM marketplace WHERE nft_id = ? OR nft_id2 = ?", (nid, nid))
+    cursor.execute("DELETE FROM purchases WHERE nft_id = ?", (nid,))
+    cursor.execute("DELETE FROM favorites WHERE nft_id = ?", (nid,))
+    cursor.execute("DELETE FROM paintings WHERE nft_id = ?", (nid,))
+    db.commit()
+    NFT.pop(nid, None)
+    if file_path and os.path.exists(file_path):
+        try:
+            os.remove(file_path)
+        except Exception:
+            pass
+    bot.send_message(ADMIN_ID, f"🗑 Картина «{name}» удалена: лот, владения, избранное и описание стёрты.\nПроверь список: /list")
 
 
 @bot.message_handler(commands=['lot'])
@@ -973,15 +1022,30 @@ def text_handler(message):
             amount_usdt_str = f"{amount_usdt:.2f}"
             client_id = f"nftm_{chat_id}_{uuid.uuid4().hex[:12]}"
             headers = {"Authorization": f"Bearer {XROCKET_TOKEN}", "Content-Type": "application/json", "Accept": "application/json"}
-            payload = {"priceAmount": amount_usdt_str, "priceCurrency": "USDT", "payoutCurrency": "USDT", "payCurrencies": ["USDT"], "numPayments": 1, "clientInvoiceId": client_id, "description": f"NFT Market balance top-up {amount_rub} RUB", "expiresIn": 1800000, "customer": {"telegramId": str(chat_id), "telegramUsername": message.from_user.username or ""}}
+            payload = {
+                "amount": amount_usdt_str,
+                "currency": "USDT",
+                "description": f"Пополнение баланса {amount_rub} RUB",
+                "payload": client_id,
+                "numPayments": 1,
+                "expiredIn": 1800,
+            }
             resp = requests.post(f"{XROCKET_API}/invoices", headers=headers, json=payload, timeout=20)
+            if resp.status_code not in (200, 201):
+                print("XRocket ответ:", resp.status_code, resp.text[:1000])
             resp.raise_for_status()
             data = resp.json()
             invoice = data.get("invoice", data)
             invoice_id = invoice.get("id") or data.get("id")
-            link = (data.get("links") or invoice.get("links") or {}).get("telegramBotLink")
+            link = (
+                (data.get("links") or {}).get("telegramBotLink")
+                or (invoice.get("links") or {}).get("telegramBotLink")
+                or invoice.get("link") or invoice.get("url")
+                or data.get("link") or data.get("url")
+            )
             if not invoice_id or not link:
-                raise RuntimeError("XRocket не вернул invoice id или telegramBotLink")
+                print("XRocket invoice body:", resp.text[:1000])
+                raise RuntimeError("XRocket не вернул invoice id или ссылку оплаты")
             cursor.execute("INSERT INTO deposits (user_id,status,invoice_id,client_invoice_id,amount_rub,amount_usdt) VALUES (?, 'pending', ?, ?, ?, ?)", (chat_id, str(invoice_id), client_id, amount_rub, amount_usdt_str))
             db.commit()
             user_states[chat_id] = None
@@ -1065,19 +1129,29 @@ def text_handler(message):
         return
 
     if state and state[0] == "create_nft_info":
-        try:
-            parts = message.text.strip().rsplit(" ", 1)
-            name, price = parts[0], int(parts[1])
-        except Exception:
-            bot.send_message(chat_id, "Формат: Название Цена, например: 🌟 Star 25000")
+        text_in = message.text.strip().replace("\u00a0", " ")
+        # Цена = последнее число в сообщении (поймёт и "25000", и "25 000 р.")
+        nums = re.findall(r"\d[\d\s.,]*", text_in)
+        price = None
+        if nums:
+            digits = nums[-1].translate(str.maketrans("", "", " .,"))
+            if digits.isdigit():
+                price = int(digits)
+        if price is None:
+            bot.send_message(chat_id, "Не нашёл цену 🤔 Напиши название и цену числом, например: Star 25000")
+            return
+        name = text_in[: len(text_in) - len(nums[-1])].strip(" \t\n-—:.,!«»\"'")
+        if not name:
+            bot.send_message(chat_id, "Название не вижу 🤔 Напиши его перед ценой, например: Star 25000")
             return
         if price < MIN_PRICE:
-            bot.send_message(chat_id, f"⚠️ Минимальная цена картины — {fmt_rub(MIN_PRICE)} ₽. Укажи цену не ниже:")
+            bot.send_message(chat_id, f"⚠️ Цена ниже минимума — {fmt_rub(MIN_PRICE)} ₽. Напиши название и цену ещё раз:")
             return
         if price > MAX_PRICE:
-            bot.send_message(chat_id, f"⚠️ Максимальная цена картины — {fmt_rub(MAX_PRICE)} ₽. Укажи цену не выше:")
+            bot.send_message(chat_id, f"⚠️ Цена выше максимума — {fmt_rub(MAX_PRICE)} ₽. Напиши название и цену ещё раз:")
             return
         try:
+            os.makedirs("pictures", exist_ok=True)  # сам создаёт папку, если её нет — раньше здесь падало
             new_id = max(NFT.keys()) + 1 if NFT else 1
             file_path = f"pictures/art{new_id}.jpg"
             file_info = bot.get_file(state[1])
@@ -1091,8 +1165,9 @@ def text_handler(message):
             db.commit()
             user_states[chat_id] = None
             bot.send_message(chat_id, f"✅ NFT создан и выставлен на площадку: {name} за {fmt_rub(price)} ₽!\nСделать его сверхредким: /rare {new_id}\nДобавить характеристику: /desc {new_id} текст описания")
-        except Exception:
-            bot.send_message(chat_id, "Формат: Название Цена, например: 🌟 Star 25000")
+        except Exception as e:
+            print("Ошибка создания NFT:", e)
+            bot.send_message(chat_id, f"❌ Не получилось сохранить картину: {e}")
         return
 
     if state and state[0] == "sellpair_price":
