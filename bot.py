@@ -1,4 +1,3 @@
-[28.12.2026 14:30] 🥷🇦🇲: import threading
 import time
 import telebot
 import sqlite3
